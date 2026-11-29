@@ -93,3 +93,11 @@ APP : Discussion = Groupe · Entraide · Privé. Privé : conversations à deux 
 ADMIN : trois interrupteurs (groupe, entraide, privé), onglet Help (supprimer une demande), signalements par type,
   l'UID de l'auteur est enregistré à l'acceptation (ownerUid).
 RÈGLES : chat_dms, help_posts (+ réponses), signalements typés. À republier.
+
+## 13. 1.0.11 — publications de tous, réponses ciblées, présence, coches de lecture, admin
+APP : écran « Publications » (tous les ouvrages/documents validés + Contacter l'auteur), raccourcis du menu latéral,
+  entraide « Voir (N) · Répondre », réponse ciblée (groupe + privé), coches grises/bleues, téléchargement des pièces jointes,
+  icône messages avec compteur rouge, pastille verte « en ligne », présence publique (collection presence).
+ADMIN : menu Online, filtre Online + bouton Subscription dans Users info, onglet Chat > Private (lecture/suppression),
+  clé secrète Supabase saisie dans l'app pour supprimer les fichiers (messages, entraide, publications refusées).
+RÈGLES : presence, publications validées lisibles par tous, repliesCount, replyTo, unread, accès admin aux messages privés.

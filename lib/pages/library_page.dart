@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:item_rdc/core/app_theme.dart';
 import 'package:item_rdc/core/catalog_store.dart';
 import 'package:item_rdc/core/publishing.dart';
+import 'package:item_rdc/pages/all_publications_page.dart';
 import 'package:item_rdc/pages/dm_pages.dart';
 import 'package:item_rdc/pages/my_publications_page.dart';
 import 'package:item_rdc/pages/publish_page.dart';
@@ -656,6 +657,21 @@ class _PublishCard extends StatelessWidget {
                   ],
                 );
               },
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const AllPublicationsPage()),
+                ),
+                icon: const Icon(Icons.menu_book_rounded),
+                label: const Text("Voir les publications de tous"),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  side: const BorderSide(color: Colors.white70),
+                ),
+              ),
             ),
           ],
         ),

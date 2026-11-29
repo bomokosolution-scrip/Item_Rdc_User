@@ -1,3 +1,5 @@
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:item_rdc/core/dm_unread.dart';
 import 'package:item_rdc/pages/chat_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -51,6 +53,8 @@ class HomeShellState extends State<HomeShell> {
     // préparent en arrière-plan (un par un) => changement d'onglet instantané,
     // icônes déjà chargées.
     current = this;
+    final me = FirebaseAuth.instance.currentUser?.uid;
+    if (me != null) DmUnread.instance.start(me);
     WidgetsBinding.instance.addPostFrameCallback((_) => _warmUp());
   }
 
@@ -80,6 +84,7 @@ class HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     if (identical(current, this)) current = null;
+    DmUnread.instance.stop();
     super.dispose();
   }
 
@@ -143,6 +148,25 @@ class HomeShellState extends State<HomeShell> {
             child: Text(_titles[_index], key: ValueKey(_index)),
           ),
           actions: [
+            // Messages privés : pastille rouge = nombre de nouveaux messages.
+            ListenableBuilder(
+              listenable: DmUnread.instance,
+              builder: (context, _) {
+                final n = DmUnread.instance.count;
+                return IconButton(
+                  tooltip: "Messages privés",
+                  onPressed: () {
+                    ChatNav.request.value = 2;
+                    goTo(4);
+                  },
+                  icon: Badge(
+                    label: Text(n > 99 ? '99+' : '$n'),
+                    isLabelVisible: n > 0,
+                    child: const Icon(Icons.mail_outline_rounded),
+                  ),
+                );
+              },
+            ),
             if (premium)
               const Padding(
                 padding: EdgeInsets.only(right: 4),

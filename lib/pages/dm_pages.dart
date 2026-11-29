@@ -9,6 +9,8 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:item_rdc/core/app_theme.dart';
 import 'package:item_rdc/core/chat_service.dart';
+import 'package:item_rdc/core/dm_unread.dart';
+import 'package:item_rdc/core/presence_service.dart';
 import 'package:item_rdc/core/supabase_storage.dart';
 import 'package:item_rdc/pages/chat_page.dart';
 import 'package:item_rdc/widgets/chat_bubble.dart';
@@ -70,6 +72,15 @@ class DmListTab extends StatelessWidget {
     }
     if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
 
+    // Présence des interlocuteurs (pastille verte).
+    final others = <String>{
+      for (final d in snapshot.data!.docs)
+        ...((d.data()['members'] as List?) ?? const [])
+            .map((e) => '$e')
+            .where((m) => m != uid),
+    };
+    WidgetsBinding.instance.addPostFrameCallback((_) => PresenceService.instance.ensure(others));
+
     final docs = snapshot.data!.docs.toList()
       ..sort((a, b) {
         final x = a.data()['lastAt'];
@@ -103,21 +114,30 @@ class DmListTab extends StatelessWidget {
         final last = '${d['lastMessage'] ?? ''}';
         final lastAt = d['lastAt'];
         final reads = (d['reads'] as Map?)?[uid];
-        final unread = d['lastSender'] != uid &&
-            lastAt is Timestamp &&
-            (reads is! Timestamp || reads.compareTo(lastAt) < 0);
+        final unreadCount = DmUnread.unreadOf(d, uid);
+        final unread = unreadCount > 0;
 
         return Material(
           color: theme.cardColor,
           borderRadius: BorderRadius.circular(16),
           child: ListTile(
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            leading: CircleAvatar(
-              backgroundColor: accent.withValues(alpha: 0.15),
-              child: Text(
-                name.isEmpty ? '?' : name[0].toUpperCase(),
-                style: TextStyle(color: accent, fontWeight: FontWeight.w800),
-              ),
+            leading: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                CircleAvatar(
+                  backgroundColor: accent.withValues(alpha: 0.15),
+                  child: Text(
+                    name.isEmpty ? '?' : name[0].toUpperCase(),
+                    style: TextStyle(color: accent, fontWeight: FontWeight.w800),
+                  ),
+                ),
+                Positioned(
+                  right: -2,
+                  bottom: -2,
+                  child: OnlineDot(uid: other, size: 12),
+                ),
+              ],
             ),
             title: Text(
               name,
@@ -141,9 +161,21 @@ class DmListTab extends StatelessWidget {
                 if (unread)
                   Container(
                     margin: const EdgeInsets.only(top: 4),
-                    width: 10,
-                    height: 10,
-                    decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    constraints: const BoxConstraints(minWidth: 20),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFE53935),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      unreadCount > 99 ? '99+' : '$unreadCount',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
                   ),
               ],
             ),
@@ -178,7 +210,7 @@ class DmThreadPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     return Scaffold(
-      appBar: AppBar(title: Text(otherLabel)),
+      appBar: AppBar(title: _DmTitle(otherUid: otherUid, label: otherLabel)),
       body: uid == null
           ? const ChatNotice(
               icon: Icons.lock_rounded,
@@ -195,6 +227,61 @@ class DmThreadPage extends StatelessWidget {
                 initialText: initialText,
               ),
             ),
+    );
+  }
+}
+
+/// Titre : nom + « En ligne » (pastille verte) quand l'interlocuteur est connecté.
+class _DmTitle extends StatefulWidget {
+  final String otherUid;
+  final String label;
+  const _DmTitle({required this.otherUid, required this.label});
+
+  @override
+  State<_DmTitle> createState() => _DmTitleState();
+}
+
+class _DmTitleState extends State<_DmTitle> {
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    PresenceService.instance.ensure([widget.otherUid]);
+    _timer = Timer.periodic(const Duration(seconds: 75), (_) {
+      PresenceService.instance.ensure([widget.otherUid]);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: PresenceService.instance,
+      builder: (context, _) {
+        final online = PresenceService.instance.isOnline(widget.otherUid);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(widget.label, maxLines: 1, overflow: TextOverflow.ellipsis),
+            if (online)
+              const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.circle, size: 9, color: Color(0xFF2ECC71)),
+                  SizedBox(width: 5),
+                  Text("En ligne", style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                ],
+              ),
+          ],
+        );
+      },
     );
   }
 }
@@ -222,8 +309,16 @@ class _DmBodyState extends State<_DmBody> {
 
   late final String _id = ChatService.dmId(widget.uid, widget.otherUid);
   late final Stream<QuerySnapshot<Map<String, dynamic>>> _messages = ChatService.dmMessages(_id);
-  late final Stream<DocumentSnapshot<Map<String, dynamic>>> _meta = ChatService.dmRef(_id).snapshots();
   late final TextEditingController _input = TextEditingController(text: widget.initialText);
+
+  // État de la conversation (blocage, lecture de l'interlocuteur) — un seul abonnement.
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _metaSub;
+  bool _metaExists = false;
+  List _blockedBy = const [];
+  DateTime? _otherRead;
+
+  /// Message auquel on répond (réponse ciblée).
+  ChatDoc? _replyTo;
 
   final List<ChatDoc> _older = [];
   bool _loadingOlder = false;
@@ -234,9 +329,35 @@ class _DmBodyState extends State<_DmBody> {
   String _lastMarked = '';
 
   @override
+  void initState() {
+    super.initState();
+    _metaSub = ChatService.dmRef(_id).snapshots().listen((s) {
+      if (!mounted) return;
+      final d = s.data();
+      final r = (d?['reads'] as Map?)?[widget.otherUid];
+      setState(() {
+        _metaExists = s.exists;
+        _blockedBy = (d?['blockedBy'] as List?) ?? const [];
+        _otherRead = r is Timestamp ? r.toDate() : null;
+      });
+    }, onError: (_) {});
+  }
+
+  @override
   void dispose() {
+    _metaSub?.cancel();
     _input.dispose();
     super.dispose();
+  }
+
+  Map<String, String>? _quote() {
+    final t = _replyTo;
+    if (t == null) return null;
+    final d = t.data();
+    final txt = '${d['text'] ?? ''}'.isNotEmpty
+        ? '${d['text']}'
+        : (d['type'] == 'image' ? '📷 Image' : '📎 ${d['fileName'] ?? 'Fichier'}');
+    return ChatService.quoteOf(t.id, '${d['pseudo'] ?? ''}', txt);
   }
 
   void _snack(String m) {
@@ -275,9 +396,11 @@ class _DmBodyState extends State<_DmBody> {
         otherUid: widget.otherUid,
         otherLabel: widget.otherLabel,
         text: text,
+        replyTo: _quote(),
       );
       _lastSent = DateTime.now();
       _input.clear();
+      if (mounted) setState(() => _replyTo = null);
     } catch (e) {
       _snack(_err(e));
     } finally {
@@ -405,6 +528,23 @@ class _DmBodyState extends State<_DmBody> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            ListTile(
+              leading: const Icon(Icons.reply_rounded),
+              title: const Text("Répondre"),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() => _replyTo = msg);
+              },
+            ),
+            if ('${d['fileUrl'] ?? ''}'.isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.download_rounded),
+                title: const Text("Télécharger"),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  downloadUrl('${d['fileUrl']}');
+                },
+              ),
             if ('${d['text'] ?? ''}'.isNotEmpty)
               ListTile(
                 leading: const Icon(Icons.copy_rounded),
@@ -457,43 +597,38 @@ class _DmBodyState extends State<_DmBody> {
 
     return Column(
       children: [
-        // Bandeau « bloquée » + menu
-        StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-          stream: _meta,
-          builder: (context, meta) {
-            final blocked = ((meta.data?.data()?['blockedBy'] as List?) ?? const []).isNotEmpty;
-            final iBlocked = ((meta.data?.data()?['blockedBy'] as List?) ?? const [])
-                .contains(widget.uid);
-            if (!meta.hasData || !(meta.data?.exists ?? false)) return const SizedBox.shrink();
-            return Container(
-              width: double.infinity,
-              color: blocked
-                  ? theme.colorScheme.error.withValues(alpha: 0.1)
-                  : Colors.transparent,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-              child: Row(
-                children: [
-                  if (blocked)
-                    Expanded(
-                      child: Text(
-                        iBlocked
-                            ? "Vous avez bloqué cette conversation."
-                            : "Cette conversation a été bloquée.",
-                        style: TextStyle(color: theme.colorScheme.error, fontWeight: FontWeight.w700),
-                      ),
-                    )
-                  else
-                    const Spacer(),
-                  TextButton(
-                    onPressed: () => ChatService.setDmBlocked(_id, widget.uid, !iBlocked)
-                        .catchError((_) => _snack("Action impossible.")),
-                    child: Text(iBlocked ? "Débloquer" : "Bloquer"),
-                  ),
-                ],
-              ),
-            );
-          },
-        ),
+        // Bandeau « bloquée » + bouton Bloquer / Débloquer
+        if (_metaExists)
+          Container(
+            width: double.infinity,
+            color: _blockedBy.isNotEmpty
+                ? theme.colorScheme.error.withValues(alpha: 0.1)
+                : Colors.transparent,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+            child: Row(
+              children: [
+                if (_blockedBy.isNotEmpty)
+                  Expanded(
+                    child: Text(
+                      _blockedBy.contains(widget.uid)
+                          ? "Vous avez bloqué cette conversation."
+                          : "Cette conversation a été bloquée.",
+                      style: TextStyle(color: theme.colorScheme.error, fontWeight: FontWeight.w700),
+                    ),
+                  )
+                else
+                  const Spacer(),
+                TextButton(
+                  onPressed: () => ChatService.setDmBlocked(
+                    _id,
+                    widget.uid,
+                    !_blockedBy.contains(widget.uid),
+                  ).catchError((_) => _snack("Action impossible.")),
+                  child: Text(_blockedBy.contains(widget.uid) ? "Débloquer" : "Bloquer"),
+                ),
+              ],
+            ),
+          ),
         Expanded(
           child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
             stream: _messages,
@@ -525,7 +660,8 @@ class _DmBodyState extends State<_DmBody> {
                 return const ChatNotice(
                   icon: Icons.chat_bubble_outline_rounded,
                   title: "Nouvelle conversation",
-                  message: "Écrivez votre premier message ci-dessous.",
+                  message:
+                      "Écrivez votre premier message ci-dessous. L'administrateur peut consulter les conversations pour la modération.",
                 );
               }
               final canLoadMore = !_noMoreOlder && live.length >= ChatService.pageSize;
@@ -554,14 +690,24 @@ class _DmBodyState extends State<_DmBody> {
                   }
                   final m = all[i];
                   final d = m.data();
+                  final mine = d['uid'] == widget.uid;
+                  final sentAt = _time(m);
+                  // Deux coches : grises = envoyé ; colorées = lu par l'interlocuteur.
+                  final read = mine
+                      ? (_otherRead != null &&
+                          sentAt != null &&
+                          !_otherRead!.isBefore(sentAt))
+                      : null;
                   return ChatBubble(
-                    mine: d['uid'] == widget.uid,
+                    mine: mine,
                     pseudo: '${d['pseudo'] ?? ''}',
                     text: '${d['text'] ?? ''}',
-                    time: _time(m),
+                    time: sentAt,
                     type: '${d['type'] ?? 'text'}',
                     fileUrl: '${d['fileUrl'] ?? ''}',
                     fileName: '${d['fileName'] ?? ''}',
+                    replyTo: d['replyTo'] is Map ? d['replyTo'] as Map : null,
+                    read: read,
                     onLongPress: () => _messageActions(m),
                   );
                 },
@@ -581,6 +727,33 @@ class _DmBodyState extends State<_DmBody> {
                 ),
                 const SizedBox(width: 10),
                 Text(_busyLabel),
+              ],
+            ),
+          ),
+        if (_replyTo != null)
+          Container(
+            margin: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+            padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+            decoration: BoxDecoration(
+              color: AppColors.accent(context).withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(12),
+              border: Border(left: BorderSide(color: AppColors.accent(context), width: 3)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    "Réponse à ${_replyTo!.data()['pseudo'] ?? ''} : ${_quote()?['text'] ?? ''}",
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.close_rounded, size: 20),
+                  onPressed: () => setState(() => _replyTo = null),
+                ),
               ],
             ),
           ),

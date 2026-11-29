@@ -55,3 +55,24 @@
    PowerPoint, 10 Mo max) -> bucket `publications`. Stockage gratuit Supabase : 1 Go au total : surveillez Storage.
 7. **Confidentialité** : les messages privés ne sont lisibles que par les deux participants (même pas par l'admin).
    L'admin ne voit que le contenu d'un message **signalé** par un participant, et peut suspendre l'auteur.
+
+---
+
+## G. Mise à jour 1.0.11 (publications de tous, réponses ciblées, présence, admin)
+
+1. **Republier les règles** (`FIRESTORE_RULES_COMPLETE.rules`, 305 lignes) : tout sélectionner, supprimer, coller UNE fois, Publier.
+2. **Publications de tous** : menu latéral > « Publications des étudiants », ou Bibliothèque > « Voir les publications de tous ».
+   Recherche, filtre Ouvrages/Documents, tri, affichage Liste/Détails/Grand, « Contacter l'auteur » (Détails/Grand).
+3. **Entraide** : « Voir (N) · Répondre » (N = nombre de réponses). Les anciennes demandes démarrent à 0 et se mettent à jour à la prochaine réponse.
+4. **Groupe / Privé** : appui long sur un message > « Répondre » (réponse ciblée avec citation).
+5. **Privé** : coches grises = envoyé, **coches bleues = lu** ; heure d'envoi ; image/fichier : icône télécharger (ou appui long > Télécharger) ;
+   icône enveloppe dans la barre du haut avec pastille rouge = nombre de messages non lus.
+6. **En ligne** : pastille verte dans le groupe, la liste privée et l'en-tête de conversation (connecté depuis moins de 3 minutes).
+7. **Admin** :
+   - Menu **Online** (utilisateurs connectés) ; **Users info** : filtres All · Premium · Free · Online et bouton **Subscription**
+     (date/heure, +1 h / +24 h / +7 j / +1 mois / +1 an, ou retirer le Premium) sans copier l'UID.
+   - **Chat > Private** : l'admin peut lire et supprimer les messages privés (les utilisateurs en sont informés dans les règles).
+   - **Libérer de l'espace Supabase** : Chat > icône nuage > coller la clé SECRET Supabase (stockée seulement sur le téléphone admin,
+     jamais dans le code). Ensuite, supprimer un message privé, une conversation, une demande d'entraide ou une publication
+     refusée/en attente supprime aussi ses fichiers dans Supabase.
+8. **Quota gratuit** : le battement de présence passe à 90 s et n'écrit qu'un seul document ; l'admin lit `presence`.

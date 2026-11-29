@@ -45,10 +45,28 @@ service cloud.firestore {
         (u == '' || u.matches('https://[a-z0-9]+\\.supabase\\.co/storage/v1/object/public/(media|publications)/.*'));
     }
 
+    // Réponse ciblée : citation {id, pseudo, text} de taille limitée.
+    function okReply(data) {
+      return !('replyTo' in data) ||
+        (data.replyTo is map
+          && data.replyTo.keys().hasOnly(['id', 'pseudo', 'text'])
+          && data.replyTo.text.size() <= 120
+          && data.replyTo.pseudo.size() <= 30);
+    }
+
     // ---------- Administrateurs ----------
     match /admins/{uid} {
       allow get: if signedIn() && request.auth.uid == uid;
       allow list, write: if false;
+    }
+
+    // ---------- Présence (pastille « en ligne ») ----------
+    match /presence/{uid} {
+      allow get, list: if signedIn();
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['online', 'lastSeen'])
+        && request.resource.data.lastSeen == request.time;
+      allow delete: if isAdmin();
     }
 
     // ---------- Profils utilisateurs ----------
@@ -101,7 +119,8 @@ service cloud.firestore {
           'categoryId', 'categoryTitle', 'universityId', 'universityName',
           'space', 'folderId', 'folderTitle', 'subFolderTitle',
           'details', 'fileUrl', 'coverUrl', 'status', 'reason', 'createdAt']);
-      allow read: if signedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow get, list: if signedIn() &&
+        (resource.data.uid == request.auth.uid || resource.data.status == 'approved' || isAdmin());
       allow update, delete: if isAdmin();
     }
 
@@ -141,7 +160,8 @@ service cloud.firestore {
       allow get: if signedIn();
       allow list: if signedIn() && request.query.limit <= 100;
       allow create: if signedIn() && room == 'general'
-        && request.resource.data.keys().hasOnly(['uid', 'pseudo', 'text', 'type', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'pseudo', 'text', 'type', 'replyTo', 'createdAt'])
+        && okReply(request.resource.data)
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.type == 'text'
         && request.resource.data.createdAt == request.time
@@ -157,8 +177,8 @@ service cloud.firestore {
 
     // ---------- Chat : messages privés ----------
     match /chat_dms/{dmId} {
-      allow get: if signedIn() && (resource == null || request.auth.uid in resource.data.members);
-      allow list: if signedIn() && request.auth.uid in resource.data.members;
+      allow get: if signedIn() && (resource == null || request.auth.uid in resource.data.members || isAdmin());
+      allow list: if signedIn() && (request.auth.uid in resource.data.members || isAdmin());
 
       allow create: if signedIn()
         && request.resource.data.members.size() == 2
@@ -166,7 +186,7 @@ service cloud.firestore {
         && dmId == request.resource.data.members[0] + '_' + request.resource.data.members[1]
         && request.resource.data.keys().hasOnly([
           'members', 'names', 'labels', 'lastMessage', 'lastAt',
-          'lastSender', 'reads', 'blockedBy', 'createdAt'])
+          'lastSender', 'reads', 'unread', 'blockedBy', 'createdAt'])
         && request.resource.data.lastSender == request.auth.uid
         && request.resource.data.blockedBy.size() == 0
         && request.resource.data.lastMessage.size() <= 120
@@ -177,7 +197,7 @@ service cloud.firestore {
         && request.auth.uid in resource.data.members
         && request.resource.data.members == resource.data.members
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'lastMessage', 'lastAt', 'lastSender', 'names', 'reads', 'blockedBy'])
+          'lastMessage', 'lastAt', 'lastSender', 'names', 'reads', 'unread', 'blockedBy'])
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['lastSender'])
             || request.resource.data.lastSender == request.auth.uid)
         // On ne peut modifier que SON propre blocage.
@@ -185,18 +205,21 @@ service cloud.firestore {
             || (request.resource.data.blockedBy.hasAll(resource.data.blockedBy.removeAll([request.auth.uid]))
                 && request.resource.data.blockedBy.removeAll(resource.data.blockedBy).hasOnly([request.auth.uid])));
 
-      allow delete: if false;
+      allow delete: if isAdmin();
 
       match /messages/{m} {
         allow get: if signedIn()
-          && request.auth.uid in get(/databases/$(database)/documents/chat_dms/$(dmId)).data.members;
+          && (request.auth.uid in get(/databases/$(database)/documents/chat_dms/$(dmId)).data.members
+              || isAdmin());
         allow list: if signedIn()
-          && request.auth.uid in get(/databases/$(database)/documents/chat_dms/$(dmId)).data.members
+          && (request.auth.uid in get(/databases/$(database)/documents/chat_dms/$(dmId)).data.members
+              || isAdmin())
           && request.query.limit <= 100;
         allow create: if signedIn()
           && request.auth.uid in getAfter(/databases/$(database)/documents/chat_dms/$(dmId)).data.members
           && request.resource.data.keys().hasOnly([
-            'uid', 'pseudo', 'text', 'type', 'fileUrl', 'fileName', 'createdAt'])
+            'uid', 'pseudo', 'text', 'type', 'fileUrl', 'fileName', 'replyTo', 'createdAt'])
+          && okReply(request.resource.data)
           && request.resource.data.uid == request.auth.uid
           && request.resource.data.createdAt == request.time
           && request.resource.data.type in ['text', 'file', 'image']
@@ -211,7 +234,8 @@ service cloud.firestore {
           && getAfter(/databases/$(database)/documents/chat_dms/$(dmId)).data.blockedBy.size() == 0
           && chatFlag('dmEnabled')
           && !chatBanned();
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isAdmin();
       }
     }
 
@@ -221,7 +245,8 @@ service cloud.firestore {
       allow list: if signedIn() && request.query.limit <= 60;
 
       allow create: if signedIn()
-        && request.resource.data.keys().hasOnly(['uid', 'pseudo', 'text', 'imageUrl', 'status', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'pseudo', 'text', 'imageUrl', 'status', 'repliesCount', 'createdAt'])
+        && (!('repliesCount' in request.resource.data) || request.resource.data.repliesCount == 0)
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.status == 'open'
         && request.resource.data.createdAt == request.time
@@ -233,11 +258,14 @@ service cloud.firestore {
         && chatFlag('helpEnabled')
         && !chatBanned();
 
-      // L'auteur peut seulement marquer « résolu » / rouvrir.
-      allow update: if signedIn()
-        && resource.data.uid == request.auth.uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
-        && request.resource.data.status in ['open', 'solved'];
+      // L'auteur : « résolu » / rouvrir. Tout utilisateur : compteur de réponses +1.
+      allow update: if signedIn() && (
+        (resource.data.uid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+          && request.resource.data.status in ['open', 'solved'])
+        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['repliesCount'])
+          && request.resource.data.repliesCount == resource.data.get('repliesCount', 0) + 1)
+        || isAdmin());
 
       allow delete: if isAdmin();
 

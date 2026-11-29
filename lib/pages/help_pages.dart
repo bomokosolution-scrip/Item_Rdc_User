@@ -138,6 +138,8 @@ class _HelpTabState extends State<HelpTab> {
     final solved = '${d['status'] ?? 'open'}' == 'solved';
     final image = '${d['imageUrl'] ?? ''}';
     final when = _timeOf(p);
+    final rc = d['repliesCount'];
+    final replies = rc is num ? rc.toInt() : 0;
 
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 6),
@@ -204,7 +206,7 @@ class _HelpTabState extends State<HelpTab> {
                   Icon(Icons.forum_outlined, size: 18, color: accent),
                   const SizedBox(width: 6),
                   Text(
-                    "Voir / répondre",
+                    replies > 0 ? "Voir ($replies) · Répondre" : "Répondre",
                     style: TextStyle(fontWeight: FontWeight.w700, color: accent),
                   ),
                 ],

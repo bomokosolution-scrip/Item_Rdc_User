@@ -111,16 +111,25 @@ class ChatService {
     return snap.docs;
   }
 
+  /// Citation d'un message auquel on répond (réponse ciblée).
+  static Map<String, String> quoteOf(String id, String pseudo, String text) => {
+    'id': id,
+    'pseudo': pseudo.length > 20 ? pseudo.substring(0, 20) : pseudo,
+    'text': text.length > 100 ? text.substring(0, 100) : text,
+  };
+
   static Future<void> send({
     required String uid,
     required String pseudo,
     required String text,
+    Map<String, String>? replyTo,
   }) {
     return messages.add({
       'uid': uid,
       'pseudo': pseudo,
       'text': text,
       'type': 'text',
+      if (replyTo != null) 'replyTo': replyTo,
       'createdAt': FieldValue.serverTimestamp(),
     });
   }
@@ -210,6 +219,7 @@ class ChatService {
     String type = 'text', // text | file | image
     String fileUrl = '',
     String fileName = '',
+    Map<String, String>? replyTo,
   }) async {
     final id = dmId(uid, otherUid);
     final ref = dmRef(id);
@@ -232,6 +242,7 @@ class ChatService {
         'lastAt': FieldValue.serverTimestamp(),
         'lastSender': uid,
         'reads': {uid: FieldValue.serverTimestamp()},
+        'unread': {uid: 0, otherUid: 1},
         'blockedBy': <String>[],
         'createdAt': FieldValue.serverTimestamp(),
       });
@@ -242,6 +253,8 @@ class ChatService {
         'lastSender': uid,
         'names.$uid': pseudo,
         'reads.$uid': FieldValue.serverTimestamp(),
+        'unread.$otherUid': FieldValue.increment(1),
+        'unread.$uid': 0,
       });
     }
     batch.set(ref.collection('messages').doc(), {
@@ -251,6 +264,7 @@ class ChatService {
       'type': type,
       'fileUrl': fileUrl,
       'fileName': fileName,
+      if (replyTo != null) 'replyTo': replyTo,
       'createdAt': FieldValue.serverTimestamp(),
     });
     await batch.commit();
@@ -258,7 +272,10 @@ class ChatService {
 
   static Future<void> markDmRead(String id, String uid) async {
     try {
-      await dmRef(id).update({'reads.$uid': FieldValue.serverTimestamp()});
+      await dmRef(id).update({
+        'reads.$uid': FieldValue.serverTimestamp(),
+        'unread.$uid': 0,
+      });
     } catch (_) {}
   }
 
@@ -291,6 +308,7 @@ class ChatService {
       'text': text,
       'imageUrl': imageUrl,
       'status': 'open',
+      'repliesCount': 0,
       'createdAt': FieldValue.serverTimestamp(),
     });
   }
@@ -310,13 +328,17 @@ class ChatService {
     required String text,
     String imageUrl = '',
   }) {
-    return helpPosts.doc(postId).collection('replies').add({
+    final post = helpPosts.doc(postId);
+    final batch = _db.batch();
+    batch.set(post.collection('replies').doc(), {
       'uid': uid,
       'pseudo': pseudo,
       'text': text,
       'imageUrl': imageUrl,
       'createdAt': FieldValue.serverTimestamp(),
     });
+    batch.update(post, {'repliesCount': FieldValue.increment(1)});
+    return batch.commit();
   }
 
   static Future<void> setSolved(String postId, bool solved) =>

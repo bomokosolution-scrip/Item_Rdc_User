@@ -5,6 +5,7 @@ import 'package:item_rdc/core/app_config.dart';
 import 'package:item_rdc/core/app_theme.dart';
 import 'package:item_rdc/core/auth_service.dart';
 import 'package:item_rdc/core/user_session.dart';
+import 'package:item_rdc/pages/all_publications_page.dart';
 import 'package:item_rdc/pages/profile_page.dart';
 import 'package:item_rdc/pages/security_page.dart';
 import 'package:item_rdc/widgets/app_dialog.dart';
@@ -88,6 +89,17 @@ class AppDrawer extends StatelessWidget {
                   title: "Bibliothèque",
                   selected: currentTab == 2,
                   onTap: () => _closeThen(context, () => onSelectTab(2)),
+                ),
+                _Tile(
+                  icon: Icons.menu_book_rounded,
+                  title: "Publications des étudiants",
+                  onTap: () => _push(context, const AllPublicationsPage()),
+                ),
+                _Tile(
+                  icon: Icons.forum_rounded,
+                  title: "Discussion",
+                  selected: currentTab == 4,
+                  onTap: () => _closeThen(context, () => onSelectTab(4)),
                 ),
                 _Tile(
                   icon: Icons.workspace_premium_rounded,

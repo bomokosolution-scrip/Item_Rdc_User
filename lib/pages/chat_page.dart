@@ -6,6 +6,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:item_rdc/core/app_theme.dart';
 import 'package:item_rdc/core/chat_service.dart';
+import 'package:item_rdc/core/dm_unread.dart';
+import 'package:item_rdc/core/presence_service.dart';
+import 'package:item_rdc/widgets/chat_bubble.dart';
 import 'package:item_rdc/pages/dm_pages.dart';
 import 'package:item_rdc/pages/help_pages.dart';
 
@@ -84,17 +87,28 @@ class _ChatHubState extends State<_ChatHub> {
   late final List<bool> _visited = [_tab == 0, _tab == 1, _tab == 2];
   late final Stream<QuerySnapshot<Map<String, dynamic>>> _dms = ChatService.myDms(widget.uid);
 
-  bool _hasUnread(QuerySnapshot<Map<String, dynamic>>? s) {
-    if (s == null) return false;
-    for (final d in s.docs) {
-      final m = d.data();
-      if (m['lastSender'] == null || m['lastSender'] == widget.uid) continue;
-      final last = m['lastAt'];
-      if (last is! Timestamp) continue;
-      final read = (m['reads'] as Map?)?[widget.uid];
-      if (read is! Timestamp || read.compareTo(last) < 0) return true;
-    }
-    return false;
+  @override
+  void initState() {
+    super.initState();
+    ChatNav.request.addListener(_onNavRequest);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onNavRequest());
+  }
+
+  @override
+  void dispose() {
+    ChatNav.request.removeListener(_onNavRequest);
+    super.dispose();
+  }
+
+  /// Ouverture demandée depuis l'icône de messages de la barre d'application.
+  void _onNavRequest() {
+    final want = ChatNav.request.value;
+    if (want == null || !mounted) return;
+    ChatNav.request.value = null;
+    setState(() {
+      _tab = want;
+      _visited[want] = true;
+    });
   }
 
   @override
@@ -103,7 +117,6 @@ class _ChatHubState extends State<_ChatHub> {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
       stream: _dms,
       builder: (context, dms) {
-        final unread = _hasUnread(dms.data);
         return Column(
           children: [
             Padding(
@@ -125,10 +138,16 @@ class _ChatHubState extends State<_ChatHub> {
                     ),
                     ButtonSegment(
                       value: 2,
-                      icon: Badge(
-                        isLabelVisible: unread,
-                        smallSize: 9,
-                        child: const Icon(Icons.mail_rounded),
+                      icon: ListenableBuilder(
+                        listenable: DmUnread.instance,
+                        builder: (context, _) {
+                          final n = DmUnread.instance.count;
+                          return Badge(
+                            label: Text(n > 99 ? '99+' : '$n'),
+                            isLabelVisible: n > 0,
+                            child: const Icon(Icons.mail_rounded),
+                          );
+                        },
                       ),
                       label: const Text("Privé"),
                     ),
@@ -271,6 +290,7 @@ class _PseudoSetupState extends State<_PseudoSetup> {
       "Ne partagez pas d'informations personnelles (téléphone, mot de passe…).",
       "Vos messages sont visibles par tous les utilisateurs connectés.",
       "L'administrateur peut supprimer un message ou suspendre un compte.",
+      "Les messages privés peuvent être consultés par l'administrateur pour la modération.",
     ];
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 24, 20, 120),
@@ -389,11 +409,67 @@ class _ChatRoomState extends State<_ChatRoom> {
   DateTime _lastSent = DateTime.fromMillisecondsSinceEpoch(0);
   bool _sending = false;
 
+  /// Message auquel on répond (réponse ciblée).
+  ChatDoc? _replyTo;
+
+  /// Comptes affichés : leur présence (pastille verte) est rafraîchie régulièrement.
+  Set<String> _knownUids = {};
+  String _uidKey = '';
+  Timer? _presenceTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _presenceTimer = Timer.periodic(const Duration(seconds: 75), (_) {
+      PresenceService.instance.ensure(_knownUids);
+    });
+  }
+
   @override
   void dispose() {
+    _presenceTimer?.cancel();
     _input.dispose();
     _scroll.dispose();
     super.dispose();
+  }
+
+  Widget _replyBar(ThemeData theme, Color accent) {
+    final m = _replyTo!.data();
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+      padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(12),
+        border: Border(left: BorderSide(color: accent, width: 3)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  "Réponse à ${m['pseudo'] ?? ''}",
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: accent),
+                ),
+                Text(
+                  '${m['text'] ?? ''}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12.5, color: theme.textTheme.bodyMedium?.color),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.close_rounded, size: 20),
+            onPressed: () => setState(() => _replyTo = null),
+          ),
+        ],
+      ),
+    );
   }
 
   void _snack(String m) {
@@ -411,9 +487,22 @@ class _ChatRoomState extends State<_ChatRoom> {
     }
     setState(() => _sending = true);
     try {
-      await ChatService.send(uid: widget.uid, pseudo: widget.pseudo, text: text);
+      final target = _replyTo;
+      await ChatService.send(
+        uid: widget.uid,
+        pseudo: widget.pseudo,
+        text: text,
+        replyTo: target == null
+            ? null
+            : ChatService.quoteOf(
+                target.id,
+                '${target.data()['pseudo'] ?? ''}',
+                '${target.data()['text'] ?? ''}',
+              ),
+      );
       _lastSent = DateTime.now();
       _input.clear();
+      if (mounted) setState(() => _replyTo = null);
     } on FirebaseException catch (e) {
       _snack(e.code == 'permission-denied'
           ? "Envoi refusé : vous êtes peut-être suspendu ou la discussion est fermée."
@@ -450,6 +539,14 @@ class _ChatRoomState extends State<_ChatRoom> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            ListTile(
+              leading: const Icon(Icons.reply_rounded),
+              title: const Text("Répondre"),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() => _replyTo = msg);
+              },
+            ),
             ListTile(
               leading: const Icon(Icons.copy_rounded),
               title: const Text("Copier le texte"),
@@ -569,6 +666,17 @@ class _ChatRoomState extends State<_ChatRoom> {
               final seen = live.map((d) => d.id).toSet();
               final all = [...live, ..._older.where((d) => !seen.contains(d.id))];
 
+              // Présence (pastille verte) des auteurs affichés.
+              final uids = all.map((d) => '${d.data()['uid'] ?? ''}').toSet();
+              final key = (uids.toList()..sort()).join(',');
+              if (key != _uidKey) {
+                _uidKey = key;
+                _knownUids = uids;
+                WidgetsBinding.instance.addPostFrameCallback(
+                  (_) => PresenceService.instance.ensure(uids),
+                );
+              }
+
               if (all.isEmpty) {
                 return const ChatNotice(
                   icon: Icons.chat_bubble_outline_rounded,
@@ -658,13 +766,28 @@ class _ChatRoomState extends State<_ChatRoom> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 if (!mine)
-                                  Text(
-                                    pseudo,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w800,
-                                      color: _nameColor(pseudo),
-                                    ),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      OnlineDot(uid: '${d['uid'] ?? ''}'),
+                                      Flexible(
+                                        child: Text(
+                                          pseudo,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w800,
+                                            color: _nameColor(pseudo),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                if (d['replyTo'] is Map)
+                                  ReplyQuote(
+                                    pseudo: '${(d['replyTo'] as Map)['pseudo'] ?? ''}',
+                                    text: '${(d['replyTo'] as Map)['text'] ?? ''}',
+                                    onAccent: mine,
                                   ),
                                 Text(
                                   '${d['text'] ?? ''}',
@@ -698,6 +821,7 @@ class _ChatRoomState extends State<_ChatRoom> {
             },
           ),
         ),
+        if (_replyTo != null) _replyBar(theme, accent),
         StreamBuilder<Map<String, dynamic>?>(
           stream: _ban,
           builder: (context, ban) {

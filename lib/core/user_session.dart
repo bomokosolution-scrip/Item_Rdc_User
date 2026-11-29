@@ -22,7 +22,7 @@ class UserSession extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Intervalle d'envoi de « je suis en ligne » (l'admin considère l'utilisateur
   /// hors ligne s'il n'a rien reçu depuis ~2 minutes : appli tuée, plus de réseau…).
-  static const Duration _heartbeatEvery = Duration(seconds: 45);
+  static const Duration _heartbeatEvery = Duration(seconds: 90);
 
   User? _user;
   Map<String, dynamic>? _data;
@@ -164,7 +164,10 @@ class UserSession extends ChangeNotifier with WidgetsBindingObserver {
   void _startHeartbeat() {
     _heartbeat?.cancel();
     _writePresence(uid, true);
-    _heartbeat = Timer.periodic(_heartbeatEvery, (_) => _writePresence(uid, true));
+    _heartbeat = Timer.periodic(
+      _heartbeatEvery,
+      (_) => _writePresence(uid, true, beat: true),
+    );
   }
 
   void _stopHeartbeat() {
@@ -173,10 +176,21 @@ class UserSession extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// `update` (et non `set`) : ne recrée jamais un compte supprimé par l'admin.
-  Future<void> _writePresence(String uid, bool online) async {
+  ///
+  /// Deux écritures aux changements d'état (profil + présence publique), mais
+  /// un SEUL document (présence) à chaque battement : économise le quota gratuit.
+  Future<void> _writePresence(String uid, bool online, {bool beat = false}) async {
     if (uid.isEmpty) return;
+    final db = FirebaseFirestore.instance;
     try {
-      await FirebaseFirestore.instance.collection('users').doc(uid).update({
+      await db.collection('presence').doc(uid).set({
+        'online': online,
+        'lastSeen': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    } catch (_) {}
+    if (beat) return;
+    try {
+      await db.collection('users').doc(uid).update({
         'isOnline': online,
         'lastSeen': FieldValue.serverTimestamp(),
       });
